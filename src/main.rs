@@ -246,8 +246,8 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        FIRST_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
         let ctx = root.ctx().clone();
+        mark_frame(&ctx);
         if ctx.input(|i| !i.events.is_empty()) {
             self.last_activity = Instant::now();
         }
@@ -913,14 +913,42 @@ impl App {
     }
 }
 
-/// Set by the app when it relaunches itself with the OpenGL renderer.
+/// Set by the launcher on the app process: which renderer to use ("glow" or "wgpu").
 const RENDERER_ENV: &str = "SKYNR_KEEP_RENDERER";
+/// Set by the launcher on the app process: a file to create once the window is up.
+const READY_ENV: &str = "SKYNR_KEEP_READY";
 const LOG_FILE: &str = "skynr-keep.log";
 /// How long to wait for the first frame before treating the graphics setup as stuck.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Exit code the app process uses when its renderer failed or stalled before the window appeared.
+const RENDERER_FAILED: i32 = 3;
 
-/// Set once the first frame has been drawn, so the start-up watchdog knows the window is up.
+/// Set once the first frame has been drawn.
 static FIRST_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When the first frame was drawn.
+static FIRST_FRAME_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Set once the launcher has been told the window is working.
+static REPORTED_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long the window must run before a crash no longer counts as a start-up problem.
+const READY_AFTER: Duration = Duration::from_secs(3);
+
+/// Called on every frame. Tells the launcher once the window has been running steadily.
+fn mark_frame(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::SeqCst;
+    FIRST_FRAME.store(true, SeqCst);
+    let first = *FIRST_FRAME_AT.get_or_init(Instant::now);
+    if REPORTED_READY.load(SeqCst) {
+        return;
+    }
+    if first.elapsed() >= READY_AFTER {
+        REPORTED_READY.store(true, SeqCst);
+        if let Ok(path) = std::env::var(READY_ENV) {
+            let _ = std::fs::write(path, b"ready");
+        }
+    } else {
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
 
 fn run(renderer: eframe::Renderer) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).ok();
@@ -961,13 +989,6 @@ fn log(msg: &str) {
     }
 }
 
-/// Relaunch this program with the OpenGL renderer. Returns true if the new process started.
-fn relaunch_with_opengl() -> bool {
-    std::env::current_exe()
-        .ok()
-        .is_some_and(|exe| std::process::Command::new(exe).env(RENDERER_ENV, "glow").spawn().is_ok())
-}
-
 /// Tell the user the app couldn't start. The app has no console window on Windows, so use a message box.
 fn show_fatal(msg: &str) {
     let text = format!(
@@ -987,41 +1008,28 @@ fn show_fatal(msg: &str) {
     eprintln!("{text}");
 }
 
-/// Either switch to OpenGL, or (if OpenGL was already in use) tell the user what went wrong.
-fn give_up_on_renderer(opengl: bool, reason: &str) {
-    let name = if opengl { "OpenGL" } else { "wgpu" };
-    log(&format!("{name} renderer failed: {reason}"));
-    if !opengl && relaunch_with_opengl() {
-        log("relaunched with OpenGL");
-        return;
-    }
-    show_fatal(reason);
+fn renderer_name(r: &str) -> &'static str {
+    if r == "glow" { "OpenGL" } else { "wgpu" }
 }
 
-fn main() {
+/// The app itself, running in a process started by the launcher.
+fn run_app(renderer: &str) -> i32 {
     std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
-
-    let opengl = std::env::var(RENDERER_ENV).is_ok_and(|v| v == "glow");
-    let renderer = if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
-    log(&format!(
-        "starting Skynr Keep {} with the {} renderer",
-        env!("CARGO_PKG_VERSION"),
-        if opengl { "OpenGL" } else { "wgpu" }
-    ));
+    log(&format!("app process: starting with the {} renderer", renderer_name(renderer)));
 
     // Some graphics drivers hang instead of failing, and the window stays hidden until
-    // the first frame is drawn. If nothing has been drawn in time, treat it as a failure.
-    std::thread::spawn(move || {
+    // the first frame is drawn. If nothing has been drawn in time, let the launcher retry.
+    std::thread::spawn(|| {
         std::thread::sleep(STARTUP_TIMEOUT);
         if !FIRST_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
-            give_up_on_renderer(opengl, "The window didn't appear within 10 seconds.");
-            std::process::exit(1);
+            log("app process: no window after 10 seconds");
+            std::process::exit(RENDERER_FAILED);
         }
     });
 
-    let outcome = std::panic::catch_unwind(|| run(renderer));
-    let error = match outcome {
-        Ok(Ok(())) => return,
+    let r = if renderer == "glow" { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    let error = match std::panic::catch_unwind(|| run(r)) {
+        Ok(Ok(())) => return 0,
         Ok(Err(e)) => e.to_string(),
         Err(p) => p
             .downcast_ref::<String>()
@@ -1029,5 +1037,67 @@ fn main() {
             .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_else(|| "unknown error".into()),
     };
-    give_up_on_renderer(opengl, &error);
+    log(&format!("app process: {} renderer failed: {error}", renderer_name(renderer)));
+    if REPORTED_READY.load(std::sync::atomic::Ordering::SeqCst) { 1 } else { RENDERER_FAILED }
+}
+
+fn describe_exit(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(c) => format!("exit code {c} (0x{:08X})", c as u32),
+        None => "a signal".into(),
+    }
+}
+
+/// The launcher: runs the app in a separate process, so a crash inside a graphics
+/// driver can be caught and the app restarted with the other renderer.
+fn launch() -> i32 {
+    log(&format!("launcher: Skynr Keep {} starting", env!("CARGO_PKG_VERSION")));
+    let Ok(exe) = std::env::current_exe() else {
+        show_fatal("Couldn't find the program's own location.");
+        return 1;
+    };
+    // OpenGL is the most widely compatible choice on Windows; elsewhere wgpu first.
+    let order: [&str; 2] = if cfg!(windows) { ["glow", "wgpu"] } else { ["wgpu", "glow"] };
+    let mut failures = Vec::new();
+    for renderer in order {
+        let ready = std::env::temp_dir().join(format!("skynr-keep-{}-{renderer}.ready", std::process::id()));
+        let _ = std::fs::remove_file(&ready);
+        let status = std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .env(RENDERER_ENV, renderer)
+            .env(READY_ENV, &ready)
+            .status();
+        let was_ready = ready.exists();
+        let _ = std::fs::remove_file(&ready);
+        match status {
+            Ok(s) if s.success() => return 0,
+            Ok(s) => {
+                let what = describe_exit(s);
+                log(&format!("launcher: {} app process ended with {what}", renderer_name(renderer)));
+                if was_ready {
+                    // The window was up, so this wasn't a start-up problem. Don't reopen it.
+                    show_fatal(&format!("The program closed unexpectedly ({what})."));
+                    return 1;
+                }
+                failures.push(format!("{}: {what}", renderer_name(renderer)));
+            }
+            Err(e) => {
+                log(&format!("launcher: couldn't start the app process: {e}"));
+                failures.push(format!("{}: couldn't start ({e})", renderer_name(renderer)));
+            }
+        }
+    }
+    show_fatal(&format!(
+        "The graphics setup failed in both drawing modes.\n\n{}\n\nUpdating your graphics driver usually fixes this.",
+        failures.join("\n")
+    ));
+    1
+}
+
+fn main() {
+    let code = match std::env::var(RENDERER_ENV) {
+        Ok(renderer) => run_app(&renderer),
+        Err(_) => launch(),
+    };
+    std::process::exit(code);
 }
