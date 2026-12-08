@@ -246,6 +246,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        FIRST_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
         let ctx = root.ctx().clone();
         if ctx.input(|i| !i.events.is_empty()) {
             self.last_activity = Instant::now();
@@ -914,7 +915,12 @@ impl App {
 
 /// Set by the app when it relaunches itself with the OpenGL renderer.
 const RENDERER_ENV: &str = "SKYNR_KEEP_RENDERER";
-const ERROR_LOG: &str = "skynr-keep-error.log";
+const LOG_FILE: &str = "skynr-keep.log";
+/// How long to wait for the first frame before treating the graphics setup as stuck.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Set once the first frame has been drawn, so the start-up watchdog knows the window is up.
+static FIRST_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn run(renderer: eframe::Renderer) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).ok();
@@ -936,19 +942,38 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
     )
 }
 
-/// Append a line to the error log next to the program.
-fn log_error(msg: &str) {
+/// Where the log goes: next to the program, or the temp folder if that isn't writable.
+fn log_path() -> PathBuf {
+    let beside = vault_path().with_file_name(LOG_FILE);
+    if std::fs::OpenOptions::new().create(true).append(true).open(&beside).is_ok() {
+        beside
+    } else {
+        std::env::temp_dir().join(LOG_FILE)
+    }
+}
+
+/// Add a line to the log.
+fn log(msg: &str) {
     use std::io::Write;
-    let path = vault_path().with_file_name(ERROR_LOG);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "[{secs}] {msg}");
     }
 }
 
+/// Relaunch this program with the OpenGL renderer. Returns true if the new process started.
+fn relaunch_with_opengl() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|exe| std::process::Command::new(exe).env(RENDERER_ENV, "glow").spawn().is_ok())
+}
+
 /// Tell the user the app couldn't start. The app has no console window on Windows, so use a message box.
 fn show_fatal(msg: &str) {
-    let text = format!("Skynr Keep couldn't start.\n\n{msg}\n\nDetails were saved to {ERROR_LOG} next to the program.");
+    let text = format!(
+        "Skynr Keep couldn't start.\n\n{msg}\n\nDetails were saved to:\n{}",
+        log_path().display()
+    );
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
@@ -962,11 +987,38 @@ fn show_fatal(msg: &str) {
     eprintln!("{text}");
 }
 
+/// Either switch to OpenGL, or (if OpenGL was already in use) tell the user what went wrong.
+fn give_up_on_renderer(opengl: bool, reason: &str) {
+    let name = if opengl { "OpenGL" } else { "wgpu" };
+    log(&format!("{name} renderer failed: {reason}"));
+    if !opengl && relaunch_with_opengl() {
+        log("relaunched with OpenGL");
+        return;
+    }
+    show_fatal(reason);
+}
+
 fn main() {
-    std::panic::set_hook(Box::new(|info| log_error(&format!("panic: {info}"))));
+    std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
 
     let opengl = std::env::var(RENDERER_ENV).is_ok_and(|v| v == "glow");
     let renderer = if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    log(&format!(
+        "starting Skynr Keep {} with the {} renderer",
+        env!("CARGO_PKG_VERSION"),
+        if opengl { "OpenGL" } else { "wgpu" }
+    ));
+
+    // Some graphics drivers hang instead of failing, and the window stays hidden until
+    // the first frame is drawn. If nothing has been drawn in time, treat it as a failure.
+    std::thread::spawn(move || {
+        std::thread::sleep(STARTUP_TIMEOUT);
+        if !FIRST_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
+            give_up_on_renderer(opengl, "The window didn't appear within 10 seconds.");
+            std::process::exit(1);
+        }
+    });
+
     let outcome = std::panic::catch_unwind(|| run(renderer));
     let error = match outcome {
         Ok(Ok(())) => return,
@@ -977,16 +1029,5 @@ fn main() {
             .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_else(|| "unknown error".into()),
     };
-    log_error(&format!("{} renderer failed: {error}", if opengl { "OpenGL" } else { "wgpu" }));
-
-    // The graphics setup failed. Try once more with OpenGL in a fresh process,
-    // because a window system can only be started once per process.
-    if !opengl {
-        if let Ok(exe) = std::env::current_exe() {
-            if std::process::Command::new(exe).env(RENDERER_ENV, "glow").spawn().is_ok() {
-                return;
-            }
-        }
-    }
-    show_fatal(&error);
+    give_up_on_renderer(opengl, &error);
 }
