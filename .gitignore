@@ -1,0 +1,9 @@
+/target
+
+# Never commit a vault or its backups
+*.vault
+*.vault.bak
+*.vault.tmp
+
+# Private pre-filled data for personal builds
+src/personal.rs
