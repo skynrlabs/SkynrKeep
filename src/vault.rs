@@ -25,7 +25,7 @@ pub struct Account {
     pub linked: Vec<u64>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct StartInfo {
     pub owner_name: String,

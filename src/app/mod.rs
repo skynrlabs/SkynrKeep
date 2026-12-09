@@ -5,7 +5,9 @@ mod accounts;
 use crate::crypto;
 use crate::launcher::mark_frame;
 use crate::theme::{self, ACCENT, ACCENT_DARK, BORDER, DANGER, MUTED, SURFACE, WARN};
-use crate::vault::{Account, FILE_NAME, STARTER_FILE, Vault, set_aside_damaged, vault_path};
+use crate::vault::{
+    Account, FILE_NAME, STARTER_FILE, StartInfo, Vault, set_aside_damaged, vault_path,
+};
 use eframe::egui::{self, Align, Layout, RichText, Vec2};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -66,7 +68,7 @@ enum Screen {
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
-    Start,
+    Instructions,
     Accounts,
 }
 
@@ -76,6 +78,9 @@ pub struct App {
     vault: Vault,
     key: Option<crypto::Key>,
     hint: String,
+    /// Working copy of the Instructions tab. Only written to the vault on Save.
+    start_draft: StartInfo,
+    hint_draft: String,
     tab: Tab,
     search: String,
     selected: Option<u64>,
@@ -129,7 +134,9 @@ impl App {
             vault: Vault::default(),
             key: None,
             hint: String::new(),
-            tab: Tab::Start,
+            start_draft: StartInfo::default(),
+            hint_draft: String::new(),
+            tab: Tab::Instructions,
             search: String::new(),
             selected: None,
             draft: None,
@@ -189,8 +196,9 @@ impl App {
         self.key = Some(key);
         self.vault = vault;
         self.hint = hint;
+        self.discard_instructions();
         self.screen = Screen::Main;
-        self.tab = Tab::Start;
+        self.tab = Tab::Instructions;
         self.last_activity = Instant::now();
     }
 
@@ -439,7 +447,15 @@ impl App {
                     );
                     theme::wordmark(ui, 20.0);
                     ui.add_space(24.0);
-                    for (tab, name) in [(Tab::Start, "Start here"), (Tab::Accounts, "Accounts")] {
+                    let instructions = if self.instructions_unsaved() {
+                        "Instructions •"
+                    } else {
+                        "Instructions"
+                    };
+                    for (tab, name) in [
+                        (Tab::Instructions, instructions),
+                        (Tab::Accounts, "Accounts"),
+                    ] {
                         let sel = self.tab == tab;
                         let btn = egui::Button::new(RichText::new(name).color(if sel {
                             ACCENT
@@ -472,13 +488,30 @@ impl App {
             return;
         }
         match self.tab {
-            Tab::Start => self.start_tab(root),
+            Tab::Instructions => self.instructions_tab(root),
             Tab::Accounts => self.accounts_tab(root),
         }
     }
 
-    fn start_tab(&mut self, root: &mut egui::Ui) {
-        let mut changed = false;
+    fn instructions_unsaved(&self) -> bool {
+        self.start_draft != self.vault.start || self.hint_draft != self.hint
+    }
+
+    /// Reset the Instructions tab's working copy to what's saved.
+    fn discard_instructions(&mut self) {
+        self.start_draft = self.vault.start.clone();
+        self.hint_draft.clone_from(&self.hint);
+    }
+
+    fn save_instructions(&mut self) {
+        self.vault.start = self.start_draft.clone();
+        self.hint.clone_from(&self.hint_draft);
+        self.save();
+    }
+
+    fn instructions_tab(&mut self, root: &mut egui::Ui) {
+        let (mut save, mut discard) = (false, false);
+        let unsaved = self.instructions_unsaved();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(24)).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("start").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(780.0);
@@ -496,7 +529,7 @@ impl App {
                     ui.set_width(w);
                     ui.label(RichText::new("First steps").size(17.0).strong());
                     ui.add_space(4.0);
-                    changed |= theme::multiline(ui, &mut self.vault.start.first_steps, 4, w).changed();
+                    theme::multiline(ui, &mut self.start_draft.first_steps, 4, w);
                 });
                 ui.add_space(12.0);
                 theme::card(ui, |ui| {
@@ -504,13 +537,23 @@ impl App {
                     ui.label(RichText::new("Details").size(17.0).strong());
                     ui.add_space(4.0);
                     theme::label(ui, "Someone who can help with the technical side");
-                    changed |= theme::field(ui, &mut self.vault.start.helper, "Name and phone number", w, false).changed();
+                    theme::field(ui, &mut self.start_draft.helper, "Name and phone number", w, false);
                     theme::label(ui, "Last updated");
-                    changed |= theme::field(ui, &mut self.vault.start.last_updated, "e.g. December 2026", w, false).changed();
+                    theme::field(ui, &mut self.start_draft.last_updated, "e.g. December 2026", w, false);
                     theme::label(ui, "Password hint on the unlock screen (not encrypted)");
-                    changed |= theme::field(ui, &mut self.hint, "", w, false).changed();
+                    theme::field(ui, &mut self.hint_draft, "", w, false);
                 });
                 ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(unsaved, |ui| {
+                        save = theme::primary(ui, "Save").clicked();
+                        discard = theme::secondary(ui, "Discard changes").clicked();
+                    });
+                    if unsaved {
+                        ui.label(RichText::new("Unsaved changes").color(WARN).size(13.0));
+                    }
+                });
+                ui.add_space(16.0);
                 theme::card(ui, |ui| {
                     ui.set_width(w);
                     ui.label(RichText::new("Security").size(17.0).strong());
@@ -526,8 +569,10 @@ impl App {
                 ui.add_space(20.0);
             });
         });
-        if changed {
-            self.save();
+        if save {
+            self.save_instructions();
+        } else if discard {
+            self.discard_instructions();
         }
     }
 

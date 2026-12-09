@@ -19,7 +19,7 @@ Skynr Keep is a small desktop app that keeps a list of your accounts in one lock
 - **What to do with it**: keep it running, transfer it, cancel it, close it, or archive it
 - **What it costs**, so the bills that need cancelling are easy to find
 - **Linked accounts**, such as "GitHub signs in with my Gmail", so it's clear which account to get into first
-- **A "Start here" page** with first steps and who to call for help
+- **An Instructions page** with first steps and who to call for help
 
 It was built for indie developers whose apps, domains and store accounts would otherwise be lost, but it works for anyone.
 
