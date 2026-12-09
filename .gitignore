@@ -5,5 +5,6 @@
 *.vault.bak
 *.vault.tmp
 
-# Private pre-filled data for personal builds
-src/personal.rs
+# Private pre-filled accounts for a personal copy, and the run log
+skynr-keep-starter.json
+skynr-keep.log

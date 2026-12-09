@@ -1,6 +1,8 @@
 //! Dark theme and small styled widgets.
 
-use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, TextStyle, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, TextStyle, Vec2,
+};
 
 pub const BG: Color32 = Color32::from_rgb(17, 20, 25);
 pub const SURFACE: Color32 = Color32::from_rgb(23, 27, 33);
@@ -80,10 +82,14 @@ pub fn apply(ctx: &egui::Context) {
 /// Filled accent button for the main action on a screen.
 pub fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::from_rgb(8, 30, 27)).strong())
-            .fill(ACCENT)
-            .stroke(Stroke::NONE)
-            .min_size(Vec2::new(0.0, 32.0)),
+        egui::Button::new(
+            RichText::new(text)
+                .color(Color32::from_rgb(8, 30, 27))
+                .strong(),
+        )
+        .fill(ACCENT)
+        .stroke(Stroke::NONE)
+        .min_size(Vec2::new(0.0, 32.0)),
     )
 }
 
@@ -114,7 +120,9 @@ pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
         .corner_radius(CornerRadius::same(20))
         .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| ui.label(RichText::new(text).color(color).size(13.0)));
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).size(13.0))
+        });
 }
 
 pub fn action_color(action: &str) -> Color32 {
@@ -128,13 +136,32 @@ pub fn action_color(action: &str) -> Color32 {
     }
 }
 
+/// Full-width tinted box for a message the user should read first.
+pub fn notice(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(text).color(color));
+        });
+}
+
 /// Muted label used for field names.
 pub fn label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED));
 }
 
 /// Single-line text field with comfortable padding.
-pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool) -> egui::Response {
+pub fn field(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    password: bool,
+) -> egui::Response {
     ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
@@ -165,14 +192,32 @@ pub fn wordmark(ui: &mut egui::Ui, size: f32) {
 /// Centered wordmark for the setup and unlock screens.
 pub fn wordmark_centered(ui: &mut egui::Ui, size: f32) {
     let mut job = egui::text::LayoutJob::default();
-    job.append("Skynr", 0.0, egui::TextFormat { font_id: FontId::proportional(size), color: TEXT, ..Default::default() });
-    job.append(" Keep", 0.0, egui::TextFormat { font_id: FontId::proportional(size), color: ACCENT, ..Default::default() });
+    job.append(
+        "Skynr",
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(size),
+            color: TEXT,
+            ..Default::default()
+        },
+    );
+    job.append(
+        " Keep",
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(size),
+            color: ACCENT,
+            ..Default::default()
+        },
+    );
     ui.label(job);
 }
 
 /// Full-width accent button with the label centered.
 pub fn primary_wide(ui: &mut egui::Ui, text: &str, width: f32, height: f32) -> egui::Response {
-    let label = RichText::new(text).color(Color32::from_rgb(8, 30, 27)).strong();
+    let label = RichText::new(text)
+        .color(Color32::from_rgb(8, 30, 27))
+        .strong();
     ui.add(
         egui::Button::new((egui::Atom::grow(), label, egui::Atom::grow()))
             .fill(ACCENT)
